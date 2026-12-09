@@ -20,7 +20,7 @@ struct SettingsPage: View {
                     NumberSetting(title: "Long break after", value: setting(\.longBreakEvery), range: 1...20, suffix: "sessions")
                     Toggle("Start the next focus or break automatically", isOn: setting(\.automaticFocus))
                     Toggle("Send focus timer notifications", isOn: setting(\.focusNotifications))
-                    Toggle("Show live timer in the menu bar", isOn: setting(\.menuTimer))
+                    Toggle("Show countdown in the menu bar", isOn: setting(\.menuTimer))
                 }
             }
         }
@@ -36,6 +36,7 @@ struct SettingsPage: View {
                 }
             }
         }
+        PlanningSettingsPanel()
         Surface {
             VStack(alignment: .leading, spacing: 12) {
                 SectionTitle(title: "Health reminders", detail: "Intervals count active focus time across sessions.")
@@ -138,5 +139,121 @@ struct SettingsPage: View {
                 store.errorMessage = "Couldn’t export data. \(error.localizedDescription)"
             }
         }
+    }
+}
+
+private struct PlanningSettingsPanel: View {
+    @Environment(LifeLoopStore.self) private var store
+    @State private var key = ""
+    @State private var hasKey = false
+    @State private var keyStatus: String?
+    @State private var model = ""
+    @State private var instructions = ""
+
+    var body: some View {
+        Surface {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionTitle(title: "Goal and planner notifications")
+                Form {
+                    Toggle("Send goal and planner notifications", isOn: setting(\.notifications))
+                    Picker("Start of notification hours", selection: setting(\.notificationStart)) {
+                        ForEach(0..<store.plan.settings.notificationEnd, id: \.self) { hour in
+                            Text(hourLabel(hour)).tag(hour)
+                        }
+                    }
+                    Picker("End of notification hours", selection: setting(\.notificationEnd)) {
+                        ForEach((store.plan.settings.notificationStart + 1)...24, id: \.self) { hour in
+                            Text(hourLabel(hour)).tag(hour)
+                        }
+                    }
+                }
+                Text("LifeLoop delivers these notifications while it’s running and outside active focus sessions.")
+                    .font(.caption).foregroundStyle(Palette.muted)
+            }
+        }
+        Surface {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionTitle(title: "OpenAI planner")
+                Text("When you enable AI reviews, LifeLoop sends recent logged activity, goal progress, upcoming reminders, and planner preferences to OpenAI. Activity notes and the local database stay on this Mac.")
+                    .font(.callout).foregroundStyle(Palette.muted)
+                Form {
+                    SecureField(hasKey ? "Replace API key" : "OpenAI API key", text: $key)
+                    HStack {
+                        Text(hasKey ? "API key saved in Keychain" : "No API key saved").font(.caption).foregroundStyle(Palette.muted)
+                        Spacer()
+                        if hasKey { Button("Remove key") { updateKey(remove: true) } }
+                        Button("Save key") { updateKey(remove: false) }
+                            .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let keyStatus { Text(keyStatus).font(.caption).foregroundStyle(Palette.muted) }
+                    TextField("Model ID", text: $model)
+                    TextField("Additional planner instructions", text: $instructions, axis: .vertical)
+                        .lineLimit(2...4)
+                    Button("Save model and instructions") {
+                        let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
+                        store.updatePlanningSettings {
+                            $0.model = name.isEmpty ? "gpt-6-luna" : String(name.prefix(100))
+                            $0.instructions = String(instructions.prefix(1000))
+                        }
+                        model = store.plan.settings.model
+                        instructions = store.plan.settings.instructions
+                    }
+                    Picker("AI autonomy", selection: setting(\.autonomy)) {
+                        ForEach(AgentAutonomy.allCases) { Text($0.title).tag($0) }
+                    }
+                    Toggle("Review automatically after meaningful progress changes", isOn: setting(\.reviewAutomatically))
+                        .disabled(store.plan.settings.autonomy == .off)
+                    Toggle("Allow daily target adjustments", isOn: setting(\.allowTargets))
+                    if store.plan.settings.allowTargets {
+                        NumberSetting(title: "Maximum change to daily target", value: setting(\.maxTargetChange), range: 5...50, step: 5, suffix: "%")
+                    }
+                    Toggle("Allow changes to future Pomodoro durations", isOn: setting(\.allowFocus))
+                    if store.plan.settings.allowFocus {
+                        NumberSetting(title: "Minimum Pomodoro", value: setting(\.minFocusMinutes), range: 1...store.plan.settings.maxFocusMinutes)
+                        NumberSetting(title: "Maximum Pomodoro", value: setting(\.maxFocusMinutes), range: store.plan.settings.minFocusMinutes...240)
+                    }
+                    Toggle("Allow planner to create and reschedule reminders", isOn: setting(\.allowReminders))
+                }
+            }
+        }
+        .onAppear {
+            model = store.plan.settings.model
+            instructions = store.plan.settings.instructions
+            do { hasKey = try OpenAIKeychain.read() != nil }
+            catch { keyStatus = error.localizedDescription }
+        }
+    }
+
+    private func updateKey(remove: Bool) {
+        do {
+            if remove {
+                try OpenAIKeychain.remove()
+            } else {
+                let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, trimmed.count <= 512,
+                      trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+                    keyStatus = "Enter an API key without spaces."
+                    return
+                }
+                try OpenAIKeychain.save(trimmed)
+            }
+            store.agentTask?.cancel()
+            key = ""
+            hasKey = !remove
+            keyStatus = nil
+        } catch {
+            keyStatus = error.localizedDescription
+        }
+    }
+
+    private func hourLabel(_ hour: Int) -> String {
+        if hour == 24 { return "End of day" }
+        let date = store.calendar.date(bySettingHour: hour, minute: 0, second: 0, of: store.displayDay)
+        return date?.formatted(date: .omitted, time: .shortened) ?? "\(hour):00"
+    }
+
+    private func setting<Value>(_ keyPath: WritableKeyPath<PlanningSettings, Value>) -> Binding<Value> {
+        Binding(get: { store.plan.settings[keyPath: keyPath] },
+                set: { value in store.updatePlanningSettings { $0[keyPath: keyPath] = value } })
     }
 }

@@ -300,6 +300,126 @@ struct LifeLoopTests {
         }
     }
 
+    @Test func menuBarShowsOnlyTheCountdownAndHoldsWhenPaused() {
+        let clock = TestClock(epoch)
+        let menuBar = MenuBarCountdown(clock: { clock.now })
+        var timer = FocusEngine(duration: 25 * 60)
+        menuBar.synchronize(timer)
+        #expect(menuBar.title == "25:00")
+        timer.start(at: clock.now)
+        clock.advance(17)
+        menuBar.synchronize(timer)
+        #expect(menuBar.title == "24:43")
+        timer.pause(at: clock.now)
+        clock.advance(60)
+        menuBar.synchronize(timer)
+        #expect(menuBar.title == "24:43")
+        menuBar.synchronize(nil)
+        #expect(menuBar.title == "LifeLoop")
+    }
+
+    @Test func studyGoalRebalancesAfterABusyOrQuietDay() throws {
+        let calendar = makeCalendar()
+        let start = calendar.startOfDay(for: epoch)
+        let deadline = try #require(calendar.date(byAdding: .day, value: 9, to: start))
+        let secondDay = try #require(calendar.date(byAdding: .day, value: 1, to: start))
+        let goal = SmartGoal(title: "Study", target: 1800, start: start, deadline: deadline)
+        let today = start.addingTimeInterval(18 * 3600)
+        let entry = LogEntry(kind: .learning, date: today, amount: 240 * 60, label: "Study")
+        var analytics = Analytics(entries: [entry], calendar: calendar)
+        #expect(goal.progress(at: today, analytics: analytics).dailyTarget == 180)
+        #expect(goal.progress(at: today, analytics: analytics).today == 240)
+        #expect(goal.progress(at: secondDay, analytics: analytics).dailyTarget == 1560.0 / 9)
+        analytics.entries[0].amount = 60 * 60
+        #expect(goal.progress(at: secondDay, analytics: analytics).dailyTarget == 1740.0 / 9)
+        #expect(goal.progress(at: deadline, analytics: analytics).dailyTarget == 1740)
+        let expired = try #require(calendar.date(byAdding: .day, value: 1, to: deadline))
+        analytics.entries.append(.init(kind: .learning, date: expired, amount: 600, label: "Late"))
+        #expect(goal.progress(at: expired, analytics: analytics).completed == 60)
+    }
+
+    @Test func plannerRemindersWaitForFocusAndQuietHoursAndDeliverOnce() throws {
+        let calendar = makeCalendar()
+        let day = calendar.startOfDay(for: epoch)
+        let started = day.addingTimeInterval(20 * 3600 + 50 * 60)
+        let reminder = PlanReminder(title: "Walk", date: started.addingTimeInterval(300))
+        var state = SavedState()
+        state.plan.reminders = [reminder]
+        state.timer.start(at: started)
+        let morning = try #require(calendar.date(byAdding: .day, value: 1, to: day)).addingTimeInterval(8 * 3600)
+        #expect(PlannerNotifications.deliverDue(in: &state, history: [], at: reminder.date, calendar: calendar).isEmpty)
+        #expect(PlannerNotifications.nextDate(in: state, now: reminder.date, calendar: calendar, enabled: true) == morning)
+        state.timer.reset()
+        #expect(PlannerNotifications.deliverDue(in: &state, history: [], at: morning, calendar: calendar).map(\.title) == ["Walk"])
+        #expect(PlannerNotifications.deliverDue(in: &state, history: [], at: morning, calendar: calendar).isEmpty)
+    }
+
+    @Test func olderSavedStateGetsPlannerDefaults() throws {
+        let original = SavedState()
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(SavedState.self, from: data)
+        #expect(decoded.plan == PlanningState())
+        #expect(decoded.preferences == original.preferences)
+    }
+
+    @Test func networkReviewStagesChangesAndUndoRestoresDuration() async throws {
+        let calendar = makeCalendar()
+        let clock = TestClock(epoch)
+        let mock = OpenAIPlanner { request in
+            let body = try #require(request.httpBody)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(json["model"] as? String == "gpt-6-luna")
+            #expect(json["store"] as? Bool == false)
+            let input = try #require(json["input"] as? [[String: Any]])
+            let replies = input.filter { $0["type"] as? String == "function_call_output" }
+            let output: [[String: Any]]
+            switch replies.count {
+            case 0:
+                output = [["type": "function_call", "name": "read_plan", "call_id": "read", "arguments": "{}"]]
+            case 1:
+                #expect((replies.first?["output"] as? String)?.contains("recentActivity") == true)
+                output = [["type": "function_call", "name": "set_focus_duration", "call_id": "allowed",
+                           "arguments": #"{"minutes":20,"reason":"Try shorter blocks."}"#]]
+            case 2:
+                output = [["type": "function_call", "name": "set_focus_duration", "call_id": "blocked",
+                           "arguments": #"{"minutes":90,"reason":"Go much longer."}"#]]
+            default:
+                output = [["type": "message", "content": [["type": "output_text", "text": "Try shorter blocks."]]]]
+            }
+            return (try JSONSerialization.data(withJSONObject: ["status": "completed", "output": output]), 200)
+        }
+        let store = try LifeLoopStore(persistence: Persistence(inMemory: true), calendar: calendar,
+                                      clock: { clock.now }, planner: mock, openAIKey: { "test-key" })
+        store.updatePlanningSettings { $0.autonomy = .review }
+        store.reviewPlan()
+        await store.agentTask?.value
+        #expect(store.plan.advice == "Try shorter blocks.")
+        #expect(store.preferences.focusMinutes == 25)
+        #expect(store.plan.proposals.count == 1)
+        let proposal = try #require(store.plan.proposals.first)
+        #expect(proposal.status == .pending)
+
+        store.toggleTimer()
+        let originalDeadline = store.timer.end
+        store.resolveProposal(proposal.id, as: .applied)
+        #expect(store.preferences.focusMinutes == 20)
+        #expect(store.timer.end == originalDeadline)
+        store.resolveProposal(proposal.id, as: .undone)
+        #expect(store.preferences.focusMinutes == 25)
+        #expect(store.plan.proposals.first?.status == .undone)
+
+        store.updatePlanningSettings { $0.autonomy = .automatic }
+        store.reviewPlan()
+        await store.agentTask?.value
+        #expect(store.preferences.focusMinutes == 20)
+        #expect(store.plan.proposals.first?.status == .applied)
+        #expect(store.timer.end == originalDeadline)
+        store.updatePreferences { $0.focusMinutes = 30 }
+        let applied = try #require(store.plan.proposals.first)
+        store.resolveProposal(applied.id, as: .undone)
+        #expect(store.preferences.focusMinutes == 30)
+    }
+
     private func makeStore(_ clock: TestClock, calendar: Calendar = .current) throws -> LifeLoopStore {
         try LifeLoopStore(persistence: Persistence(inMemory: true), calendar: calendar, clock: { clock.now })
     }

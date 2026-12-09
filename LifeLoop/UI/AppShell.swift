@@ -2,7 +2,7 @@ import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
     case today = "Today", focus = "Focus", routines = "Routines", health = "Health"
-    case learning = "Learning", statistics = "Statistics", settings = "Settings"
+    case learning = "Learning", goals = "Goals", statistics = "Statistics", settings = "Settings"
 
     var id: Self { self }
     var icon: String {
@@ -12,6 +12,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .routines: "point.topleft.down.to.point.bottomright.curvepath"
         case .health: "heart"
         case .learning: "book"
+        case .goals: "target"
         case .statistics: "chart.bar.xaxis"
         case .settings: "gearshape"
         }
@@ -34,6 +35,7 @@ struct AppShell: View {
                     case .routines: RoutinesPage()
                     case .health: HealthPage()
                     case .learning: LearningPage()
+                    case .goals: GoalsPage(page: $page)
                     case .statistics: StatisticsPage()
                     case .settings: SettingsPage()
                     }

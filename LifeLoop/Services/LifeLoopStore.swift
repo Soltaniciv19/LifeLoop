@@ -6,26 +6,37 @@ final class LifeLoopStore {
     enum ReminderAction { case complete, postpone, skip }
     private(set) var state: SavedState
     private(set) var history: [LogEntry]
+    private(set) var displayDay: Date
     var errorMessage: String?
     let audio = AudioEngine()
     let menuBar = MenuBarCountdown()
+    var agentIsReviewing = false
+    var agentStatus: String?
+    @ObservationIgnored var agentTask: Task<Void, Never>?
 
     @ObservationIgnored private let persistence: Persistence
     @ObservationIgnored private let system: SystemIntegration?
     @ObservationIgnored private var deadlineTask: Task<Void, Never>?
-    @ObservationIgnored private let clock: () -> Date
-    @ObservationIgnored private let calendar: Calendar
+    @ObservationIgnored let clock: () -> Date
+    @ObservationIgnored let calendar: Calendar
+    @ObservationIgnored let planner: OpenAIPlanner
+    @ObservationIgnored let openAIKey: @MainActor () throws -> String?
 
     init(
         persistence: Persistence,
         system: SystemIntegration? = nil,
         calendar: Calendar = .autoupdatingCurrent,
-        clock: @escaping () -> Date = { .now }
+        clock: @escaping () -> Date = { .now },
+        planner: OpenAIPlanner = .init(),
+        openAIKey: @escaping @MainActor () throws -> String? = OpenAIKeychain.read
     ) throws {
         self.persistence = persistence
         self.system = system
         self.clock = clock
         self.calendar = calendar
+        self.planner = planner
+        self.openAIKey = openAIKey
+        displayDay = calendar.startOfDay(for: clock())
         (state, history) = try persistence.load()
         system?.onReminderAction = { [weak self] kind, action in
             switch action {
@@ -37,6 +48,7 @@ final class LifeLoopStore {
         }
         system?.onWake = { [weak self] in self?.reconcile() }
         system?.resetPending()
+        system?.refreshPlannerAuthorization()
         if system != nil { reconcile() }
     }
 
@@ -281,7 +293,7 @@ final class LifeLoopStore {
     func reconcile() { _ = change { _, _, _ in } }
 
     @discardableResult
-    private func change(
+    func change(
         deleting ids: [UUID] = [],
         _ mutate: (inout SavedState, inout [LogEntry], Date) -> Void
     ) -> Bool {
@@ -292,15 +304,21 @@ final class LifeLoopStore {
         Self.evaluate(&next, now: now, calendar: calendar, entries: &entries, reminders: &due)
         mutate(&next, &entries, now)
         Self.evaluate(&next, now: now, calendar: calendar, entries: &entries, reminders: &due)
+        let edited = Set(entries.map(\.id)).union(ids)
+        let updatedHistory = edited.isEmpty ? history
+            : (entries + history.filter { !edited.contains($0.id) }).sorted { $0.date > $1.date }
+        let plannerNotices = system?.plannerNotificationsAuthorized == true
+            ? PlannerNotifications.deliverDue(in: &next, history: updatedHistory, at: now, calendar: calendar)
+            : []
         do {
             if next != state || !entries.isEmpty || !ids.isEmpty {
                 try persistence.save(next, writing: entries, deleting: ids)
                 let oldStepID = state.routine.step?.id
                 let oldRound = state.routine.round
                 state = next
-                if !entries.isEmpty || !ids.isEmpty {
-                    let edited = Set(entries.map(\.id)).union(ids)
-                    history = (entries + history.filter { !edited.contains($0.id) }).sorted { $0.date > $1.date }
+                if !edited.isEmpty { history = updatedHistory }
+                for notice in plannerNotices {
+                    system?.post(id: notice.id, title: notice.title, body: notice.body)
                 }
                 if next.reminders.notifications {
                     for kind in due where next.reminders.pending.contains(kind) {
@@ -313,7 +331,10 @@ final class LifeLoopStore {
                                  body: step.detail(activities: next.activities))
                 }
             }
+            let today = calendar.startOfDay(for: now)
+            if displayDay != today { displayDay = today }
             activateServices(now: now)
+            if system != nil { considerAutomaticReview(now: now) }
             return true
         } catch {
             errorMessage = "LifeLoop couldn’t save the change. \(error.localizedDescription)"
@@ -328,7 +349,7 @@ final class LifeLoopStore {
         let autoPlay = preferences.autoSound && timer.isRunning && (timer.mode.isFocus || preferences.breakSound)
         audio.synchronize(preferences, autoPlay: autoPlay)
         let displayTimer = routine.step?.kind == .activity ? routine.activityClock : timer
-        menuBar.synchronize(preferences.menuTimer && displayTimer.isStarted ? displayTimer : nil)
+        menuBar.synchronize(preferences.menuTimer ? displayTimer : nil)
         var deadlines = [timer.end, routine.activityClock.end, preferences.fastingEnabled ? fasting.deadline : nil]
             .compactMap { $0 }
         var notices: [SystemIntegration.Notice] = []
@@ -353,6 +374,13 @@ final class LifeLoopStore {
             }
         }
         system.schedule(notices, now: now)
+        if let plannerDate = PlannerNotifications.nextDate(in: state, now: now, calendar: calendar,
+                                                          enabled: system.plannerNotificationsAuthorized) {
+            deadlines.append(plannerDate)
+        }
+        if let tomorrow = calendar.dateInterval(of: .day, for: now)?.end {
+            deadlines.append(tomorrow)
+        }
 
         deadlineTask?.cancel()
         deadlineTask = nil

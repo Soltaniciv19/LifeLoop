@@ -13,8 +13,9 @@ private final class AppSession {
         do {
             let environment = ProcessInfo.processInfo.environment
             let storeURL = environment["LIFELOOP_STORE_PATH"].map { URL(filePath: $0) }
-            let persistence = try Persistence(inMemory: environment["XCTestBundlePath"] != nil, url: storeURL)
-            store = try LifeLoopStore(persistence: persistence, system: SystemIntegration())
+            let testing = environment["XCTestBundlePath"] != nil
+            let persistence = try Persistence(inMemory: testing, url: storeURL)
+            store = try LifeLoopStore(persistence: persistence, system: testing ? nil : SystemIntegration())
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -65,20 +66,26 @@ struct LifeLoopApp: App {
         .windowResizability(.contentSize)
         .restorationBehavior(.disabled)
 
-        LifeLoopMenuBar(store: session.store)
+        LifeLoopMenuBar(store: session.store) { session.page = .goals }
     }
 }
 
 private struct LifeLoopMenuBar: Scene {
     var store: LifeLoopStore?
+    var showGoals: () -> Void
 
     var body: some Scene {
-        MenuBarExtra(store?.menuBar.title ?? "∞") {
+        MenuBarExtra {
             if let store {
-                MenuBarPanel().environment(store)
+                MenuBarPanel(showGoals: showGoals).environment(store)
             } else {
                 Text("The local store is unavailable. Open LifeLoop to retry.").padding()
             }
+        } label: {
+            Text(store?.menuBar.title ?? "LifeLoop")
+                .monospacedDigit()
+                .accessibilityLabel("LifeLoop timer")
+                .accessibilityValue(store?.menuBar.title ?? "")
         }
         .menuBarExtraStyle(.window)
     }
@@ -88,10 +95,12 @@ private struct MenuBarPanel: View {
     @Environment(LifeLoopStore.self) private var store
     @Environment(\.openWindow) private var openWindow
     @State private var feedback: String?
+    var showGoals: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             FocusHero(presentation: .floating)
+            dashboard
             HStack {
                 Button("Log water") {
                     if store.logActivity("water") { feedback = "Water logged" }
@@ -121,8 +130,75 @@ private struct MenuBarPanel: View {
             .buttonStyle(ActionStyle(compact: true))
         }
         .padding(12)
-        .frame(width: 321)
+        .frame(width: 355)
         .background(Palette.canvas)
+    }
+
+    private var dashboard: some View {
+        let analytics = store.analytics
+        let today = store.currentDay
+        let study = analytics.learning(in: today)
+        let sessions = analytics.sessions(in: today)
+        let movement = store.history.filter {
+            $0.kind == .activity && $0.date >= today.start && $0.date < today.end
+                && !["water", "sitting", "eyes"].contains($0.activityID ?? "")
+        }
+        let activityIDs = Set(movement.compactMap(\.activityID))
+        let activities = store.state.activities.filter { activityIDs.contains($0.id) }.prefix(3)
+        let goals = store.plan.goals.filter {
+            store.calendar.startOfDay(for: $0.start) <= today.start && store.calendar.startOfDay(for: $0.deadline) >= today.start
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Today").font(.headline)
+                Spacer()
+                Button("Goals") { showGoals(); open("main") }.buttonStyle(ActionStyle(compact: true))
+            }
+            HStack(spacing: 12) {
+                metric("Study time", Display.duration(study))
+                metric("Focus sessions", "\(sessions)")
+                metric("Movement logs", "\(movement.count)")
+            }
+            if !activities.isEmpty {
+                Text(activities.map(\.name).joined(separator: " · "))
+                    .lineLimit(1).font(.caption).foregroundStyle(Palette.muted)
+            }
+            Divider()
+            if goals.isEmpty {
+                let studyTarget = Double(store.preferences.learningDailyMinutes * 60)
+                let focus = analytics.focus(in: today)
+                let focusTarget = Double(store.preferences.focusDailyMinutes * 60)
+                dailyProgress("Study goal", done: study, target: studyTarget)
+                dailyProgress("Focus goal", done: focus, target: focusTarget)
+            } else {
+                ForEach(goals.prefix(2)) { goal in GoalProgressSummary(goal: goal, compact: true) }
+                if goals.count > 2 {
+                    Button("All \(goals.count) goals") { showGoals(); open("main") }.buttonStyle(.link)
+                }
+            }
+        }
+        .foregroundStyle(Palette.ink)
+    }
+
+    private func metric(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(value).font(.callout.weight(.semibold)).monospacedDigit()
+            Text(title).font(.caption2).foregroundStyle(Palette.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func dailyProgress(_ title: String, done: Double, target: Double) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(Display.duration(done)) / \(Display.duration(target))").monospacedDigit()
+            }
+            ProgressView(value: min(1, done / max(1, target))).accessibilityLabel(title)
+        }
+        .font(.caption)
+        .foregroundStyle(Palette.muted)
     }
 
     private func open(_ id: String) {

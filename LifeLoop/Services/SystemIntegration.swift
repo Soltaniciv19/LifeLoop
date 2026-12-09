@@ -8,6 +8,7 @@ import UserNotifications
 final class SystemIntegration: NSObject, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
     private var scheduled: [String: Date] = [:]
+    private(set) var plannerNotificationsAuthorized = false
     var onReminderAction: ((ReminderKind, String) -> Void)?
     var onWake: (() -> Void)?
 
@@ -35,11 +36,27 @@ final class SystemIntegration: NSObject, UNUserNotificationCenterDelegate {
         )
     }
 
-    @objc private func woke() { onWake?() }
+    @objc private func woke() {
+        onWake?()
+        refreshPlannerAuthorization()
+    }
+
+    func refreshPlannerAuthorization() {
+        Task { [weak self] in
+            guard let self else { return }
+            let status = await center.notificationSettings().authorizationStatus
+            let allowed = status == .authorized || status == .provisional
+            if plannerNotificationsAuthorized != allowed {
+                plannerNotificationsAuthorized = allowed
+                onWake?()
+            }
+        }
+    }
 
     func requestNotifications() async throws -> Bool {
         let allowed = try await center.requestAuthorization(options: [.alert, .sound])
         if allowed {
+            plannerNotificationsAuthorized = true
             scheduled.removeAll()
             onWake?()
         }
@@ -120,9 +137,14 @@ final class SystemIntegration: NSObject, UNUserNotificationCenterDelegate {
 
 @MainActor @Observable
 final class MenuBarCountdown {
-    private(set) var title = "∞"
+    private(set) var title = "LifeLoop"
+    @ObservationIgnored private let clock: () -> Date
     @ObservationIgnored private var timer: FocusEngine?
     @ObservationIgnored private var updates: Task<Void, Never>?
+
+    init(clock: @escaping () -> Date = { .now }) {
+        self.clock = clock
+    }
 
     func synchronize(_ next: FocusEngine?) {
         if timer != next {
@@ -143,7 +165,7 @@ final class MenuBarCountdown {
     }
 
     private func refresh() {
-        let next = timer.map { "∞  " + Display.clock($0.clockValue(at: .now)) } ?? "∞"
+        let next = timer.map { Display.clock($0.clockValue(at: clock())) } ?? "LifeLoop"
         if title != next { title = next }
     }
 }

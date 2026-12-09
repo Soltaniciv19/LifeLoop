@@ -2,7 +2,7 @@
 
 **Focus. Move. Learn. Repeat.**
 
-LifeLoop is a native macOS app for focus, healthy work habits, and study. It runs offline and stores your routines, preferences, and history on your Mac.
+LifeLoop is a native macOS app for focus, healthy work habits, and study. Timers, tracking, and goal calculations run offline. LifeLoop stores routines, preferences, and history on your Mac.
 
 The default SwiftData store is `~/Library/Application Support/LifeLoop.store`. CloudKit sync is disabled. JSON and CSV exports are saved to the location you choose. Keep personal exports outside the project folder, especially if you rename them.
 
@@ -33,14 +33,21 @@ If `xcode-select` points to the standalone command-line tools, prefix those comm
 | **Routines** | Run the included Workday Loop or make your own. Set timed focus steps and activities, choose whether to repeat or advance automatically, omit optional steps, and pick workdays and a local start time. |
 | **Health** | Complete, postpone, or skip reminders. Set daily goals and quick-log amounts, create custom activities, edit past entries, and manage fasting schedules and meals. |
 | **Learning** | Create subjects and categories, log study manually or with a focus session, and review daily, weekly, and monthly goals and streaks. |
+| **Goals** | Set a measurable target and deadline, track your daily pace, schedule a reminder, and review or undo AI planner changes. |
 | **Statistics** | Switch among day, week, month, and year. Inspect focus, work, learning, fasting, or activity charts, records, and the 52-week heatmap. |
 | **Settings** | Set timer lengths and goals, configure reminder intervals and audio, disable fasting, enable launch at login and notifications, or export your data. |
 
-Click the menu bar item to control the timer, log water, answer the next pending reminder, or open the main or floating window. Enable macOS alerts from **Settings → System and data**. A scheduled routine starts when LifeLoop is running at the scheduled time and the timer is available. Fasting opens and closes its eating window independently of focus. When a scheduled focus expires during sleep or while the app is closed, LifeLoop records it at its original deadline and begins any automatic follow-up when the app resumes.
+Click the menu bar countdown to see today’s study time, focus sessions, movement, and goal progress. You can also control the timer, log water, answer a health reminder, or open the main or floating window. Enable macOS alerts from **Settings → System and data**. A scheduled routine starts when LifeLoop is running at the scheduled time and the timer is available. Fasting opens and closes its eating window independently of focus. When a scheduled focus expires during sleep or while the app is closed, LifeLoop records it at its original deadline and begins any automatic follow-up when the app resumes.
 
 Use **⇧⌘Space** to start, pause, or resume, **⇧⌘→** to skip, **⇧⌘L** to log water, **⇧⌘T** to float the timer, **⌘1** for Today, **⌘2** for Focus, and **⌘,** for Settings. These shortcuts are available while LifeLoop is the active app.
 
 Completed learning focus sessions contribute to both the overall focus total and the learning breakdown from one history entry. Manual study adds to learning. Working hours count focus in the Work category. Activity steps and reminders require explicit confirmation to add their quantities to history. The CSV contains history rows and the JSON includes history plus settings and current state. Focus, learning, and fasting durations are stored in seconds. Activity quantities use the unit of their activity.
+
+## Smart goals and the AI planner
+
+In **Goals**, choose a measure, total, start date, and inclusive deadline. A 30-hour study goal over 10 days starts at three hours per day. Your daily target uses progress before today to set the pace. As you log progress, LifeLoop updates the projected pace for the days after today. Goal and one-time reminders respect notification hours and wait for a pause or break in focus while LifeLoop is running.
+
+The OpenAI planner is off by default. In **Settings → OpenAI planner**, save an API key to macOS Keychain and choose your model. LifeLoop defaults to **GPT-6 Luna**. Choose **Require approval** or **Apply within limits**, then use **Goals → Review my plan**. Optional automatic reviews run at most once per local day after a substantial pacing difference or an uninterrupted hour of logged focus. The planner can adjust today’s pace, update future Pomodoro lengths, or schedule reminders within the limits you set. Review the reasons and undo applied changes from **Goals**. AI reviews send a limited activity and planner snapshot to OpenAI.
 
 ## Architecture
 

@@ -215,4 +215,10 @@ struct SavedState: Codable, Equatable {
     var routines = [Routine.example]
     var activities = ActivityType.defaults
     var subjects: [LearningSubject] = []
+    private var planning: PlanningState?
+
+    var plan: PlanningState {
+        get { planning ?? PlanningState() }
+        set { planning = newValue }
+    }
 }
