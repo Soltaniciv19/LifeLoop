@@ -1,0 +1,19 @@
+.DS_Store
+.build/
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Local databases and LifeLoop's default export names
+*.store
+*.store-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+LifeLoop.csv
+LifeLoop.json
+
+# Optional original recordings for regenerating the bundled soundscapes
+/LifeLoop/Audio/Sources/
